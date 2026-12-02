@@ -370,5 +370,40 @@ class PrepareImagesIdsDbTest(unittest.TestCase):
             self.assertEqual([e["barcode"] for e in json.load(fh)], [self.barcodes[0]])
 
 
+class PrepareImagesPinnedUploadTest(_PrepareImagesBase):
+    def _write(self, rel):
+        p = os.path.join(self.output, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as fh:
+            fh.write(_png_bytes())
+        return p
+
+    def test_hashed_file_wins_over_legacy_fixed_name(self):
+        self._write(f"_uploads/kn__{KN_REF}.png")
+        hashed = self._write(f"_uploads/kn__{KN_REF}__0123456789abcdef.jpg")
+        manifest, updates, _ = self._run(
+            [("kn", KN_REF, KN_REF, {}, None, f"_uploads/kn__{KN_REF}__0123456789abcdef.jpg")])
+        self.assertEqual(manifest[0]["source_image"], hashed)
+        self.assertEqual(updates, [(f"_uploads/kn__{KN_REF}__0123456789abcdef.jpg", "kn", KN_REF)])
+
+    def test_missing_pinned_file_falls_back_to_legacy_search(self):
+        legacy = self._write(f"_uploads/kn__{KN_REF}.png")
+        manifest, updates, _ = self._run(
+            [("kn", KN_REF, KN_REF, {}, None, f"_uploads/kn__{KN_REF}__deadbeefdeadbeef.jpg")])
+        self.assertEqual(manifest[0]["source_image"], legacy)
+        self.assertEqual(updates, [(f"_uploads/kn__{KN_REF}.png", "kn", KN_REF)])
+
+    def test_image_path_outside_uploads_keeps_old_behavior(self):
+        self._write("elsewhere/pic.png")
+        raw = {"kn": {"image_url": KN_URL}}
+        manifest, _, _ = self._run([("kn", KN_REF, KN_REF, raw, None, "elsewhere/pic.png")])
+        self.assertEqual(manifest[0]["source_image"], KN_URL)
+
+    def test_traversal_image_path_is_ignored(self):
+        self._write("elsewhere/pic.png")
+        raw = {"kn": {"image_url": KN_URL}}
+        manifest, _, _ = self._run([("kn", KN_REF, KN_REF, raw, None, "_uploads/../elsewhere/pic.png")])
+        self.assertEqual(manifest[0]["source_image"], KN_URL)
+
 if __name__ == "__main__":
     unittest.main()
