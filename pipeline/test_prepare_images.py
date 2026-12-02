@@ -195,6 +195,108 @@ class PrepareImagesSourceTest(_PrepareImagesBase):
         self.assertEqual(barcode_updates, [(cdn, "8801043014809")])
 
 
+OF_BC = "8801043014809"
+OF_FRONT = f"_uploads/offline/{OF_BC}__p1.jpg"
+CP_CDN = "https://thumbnail6.coupangcdn.com/thumbnails/remote/230x230ex/image/a.jpg"
+
+
+class PrepareImagesOfflineSourceTest(_PrepareImagesBase):
+    """출처 of(오프라인 수집)는 확정 때 기록한 raw.of.photo_choice 를 따른다.
+    같은 바코드 아무 출처 업로드를 찾지 않고, 사진을 못 얻으면 다른 사진으로 바꿔 쓰지 않는다."""
+
+    def _write(self, rel):
+        path = os.path.join(self.output, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(_png_bytes())
+        return path
+
+    def _of_row(self, photo_choice=None, front_path=OF_FRONT):
+        of = {"front_path": front_path}
+        if photo_choice is not None:
+            of["photo_choice"] = photo_choice
+        return ("of", OF_BC, OF_BC, {"of": of}, None, None)
+
+    def _existing(self, source, source_ref, raw, image_path=None):
+        return {"kind": "existing", "source": source, "source_ref": source_ref,
+                "image_path": image_path, "raw": raw}
+
+    def test_front_uses_front_photo_before_same_barcode_upload(self):
+        front = self._write(OF_FRONT)
+        self._write(f"_uploads/kn__{OF_BC}.png")  # 같은 바코드 다른 출처 업로드 — 쓰지 않는다
+        manifest, updates, _ = self._run([self._of_row({"kind": "front"})])
+        self.assertEqual(self.fetched, [])
+        self.assertEqual(manifest[0]["source_image"], front)
+        # 사람이 찍은 사진이므로 image_path 는 _uploads/ 상대경로(front_path)로 둔다.
+        self.assertEqual(updates, [(OF_FRONT, "of", OF_BC)])
+
+    def test_front_missing_file_is_no_source_not_substituted(self):
+        self._write(f"_uploads/kn__{OF_BC}.png")
+        manifest, updates, _ = self._run([self._of_row({"kind": "front"})])
+        self.assertEqual(manifest, [])
+        self.assertEqual(updates, [])
+
+    def test_without_photo_choice_is_no_source(self):
+        self._write(OF_FRONT)
+        self._write(f"_uploads/kn__{OF_BC}.png")
+        manifest, updates, _ = self._run([self._of_row()])
+        self.assertEqual(manifest, [])
+        self.assertEqual(updates, [])
+        self.assertEqual(self.fetched, [])
+
+    def test_existing_uses_copied_rows_own_upload_first(self):
+        own = self._write("_uploads/cp__123.png")
+        choice = self._existing("cp", "123", {"product": {"image": CP_CDN}})
+        manifest, updates, _ = self._run([self._of_row(choice)])
+        self.assertEqual(self.fetched, [])
+        self.assertEqual(manifest[0]["source_image"], own)
+        self.assertEqual(updates, [("_uploads/cp__123.png", "of", OF_BC)])
+
+    def test_existing_ignores_same_barcode_upload_and_downloads_copied_cdn(self):
+        self._write(f"_uploads/kn__{OF_BC}.png")
+        self._write(OF_FRONT)
+        choice = self._existing("cp", "123", {"product": {"image": CP_CDN}})
+        manifest, updates, barcode_updates = self._run([self._of_row(choice)])
+        upsized = CP_CDN.replace("/230x230ex/", "/512x512ex/")
+        self.assertEqual(self.fetched, [upsized])
+        self.assertEqual(manifest[0]["source_image"], upsized)
+        out_path = os.path.join(self.out_dir, f"{OF_BC}.jpg")
+        self.assertEqual(updates, [(out_path, "of", OF_BC)])
+        self.assertEqual(barcode_updates, [(CP_CDN, OF_BC)])
+
+    def test_existing_lz_uses_copied_raw_image_path(self):
+        lz_rel = "_uploads/zetta_1.png"
+        lz_path = self._write(lz_rel)
+        choice = self._existing("lz", "Z1", {"product": {"image_path": lz_rel}, "lz": {}}, lz_rel)
+        manifest, updates, _ = self._run([self._of_row(choice)])
+        self.assertEqual(manifest[0]["source_image"], lz_path)
+        # lz 원본 경로 유지 규칙도 복사한 raw 로 따른다.
+        self.assertEqual(updates, [(lz_rel, "of", OF_BC)])
+
+    def test_existing_kn_downloads_copied_koreannet_image(self):
+        choice = self._existing("kn", OF_BC, {"kn": {"image_url": KN_URL}})
+        manifest, _, barcode_updates = self._run([self._of_row(choice)])
+        self.assertEqual(self.fetched, [KN_URL])
+        self.assertEqual(manifest[0]["source_image"], KN_URL)
+        self.assertEqual(barcode_updates, [(KN_URL, OF_BC)])
+
+    def test_existing_without_image_is_no_source_not_substituted(self):
+        self._write(f"_uploads/kn__{OF_BC}.png")
+        self._write(OF_FRONT)
+        choice = self._existing("cp", "123", {"product": {}})
+        manifest, updates, _ = self._run([self._of_row(choice)])
+        self.assertEqual(manifest, [])
+        self.assertEqual(updates, [])
+        self.assertEqual(self.fetched, [])
+
+    def test_other_source_still_uses_same_barcode_upload(self):
+        manual = self._write(f"_uploads/kn__{OF_BC}.png")
+        manifest, updates, _ = self._run([("cp", "999", OF_BC, {"product": {"image": CP_CDN}}, None, None)])
+        self.assertEqual(self.fetched, [])
+        self.assertEqual(manifest[0]["source_image"], manual)
+        self.assertEqual(updates, [(f"_uploads/kn__{OF_BC}.png", "cp", "999")])
+
+
 ID_A = "11111111-1111-1111-1111-111111111111"
 ID_Y = "22222222-2222-2222-2222-222222222222"
 ID_Z = "33333333-3333-3333-3333-333333333333"
