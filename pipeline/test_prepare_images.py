@@ -380,16 +380,16 @@ class PrepareImagesPinnedUploadTest(_PrepareImagesBase):
 
     def test_hashed_file_wins_over_legacy_fixed_name(self):
         self._write(f"_uploads/kn__{KN_REF}.png")
-        hashed = self._write(f"_uploads/kn__{KN_REF}-0123456789abcdef.jpg")
+        hashed = self._write(f"_uploads/kn__{KN_REF}__0123456789abcdef.jpg")
         manifest, updates, _ = self._run(
-            [("kn", KN_REF, KN_REF, {}, None, f"_uploads/kn__{KN_REF}-0123456789abcdef.jpg")])
+            [("kn", KN_REF, KN_REF, {}, None, f"_uploads/kn__{KN_REF}__0123456789abcdef.jpg")])
         self.assertEqual(manifest[0]["source_image"], hashed)
-        self.assertEqual(updates, [(f"_uploads/kn__{KN_REF}-0123456789abcdef.jpg", "kn", KN_REF)])
+        self.assertEqual(updates, [(f"_uploads/kn__{KN_REF}__0123456789abcdef.jpg", "kn", KN_REF)])
 
     def test_missing_pinned_file_falls_back_to_legacy_search(self):
         legacy = self._write(f"_uploads/kn__{KN_REF}.png")
         manifest, updates, _ = self._run(
-            [("kn", KN_REF, KN_REF, {}, None, f"_uploads/kn__{KN_REF}-deadbeefdeadbeef.jpg")])
+            [("kn", KN_REF, KN_REF, {}, None, f"_uploads/kn__{KN_REF}__deadbeefdeadbeef.jpg")])
         self.assertEqual(manifest[0]["source_image"], legacy)
         self.assertEqual(updates, [(f"_uploads/kn__{KN_REF}.png", "kn", KN_REF)])
 
