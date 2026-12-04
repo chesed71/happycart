@@ -94,6 +94,18 @@ def _manual_upload(source: str, source_ref: str, barcode: str | None) -> str | N
     return None
 
 
+def _pinned_upload(image_path: str | None) -> str | None:
+    """행의 image_path 가 가리키는 _uploads/ 의 불변(내용 해시 이름) 파일 — 가장 우선하는 소스.
+    _uploads/ 밖이거나 파일이 없으면 None(기존 탐색으로 내려간다)."""
+    if not image_path or os.path.isabs(image_path):
+        return None
+    upl = os.path.realpath(os.path.join(COUPANG_OUTPUT, "_uploads"))
+    candidate = os.path.realpath(os.path.join(COUPANG_OUTPUT, image_path))
+    if os.path.dirname(candidate) != upl:
+        return None
+    return _existing_image(os.path.join(COUPANG_OUTPUT, image_path))  # realpath 아님 — relpath 유지
+
+
 def _find_source_image(source: str, source_ref: str, raw: dict, image_path: str | None = None) -> str | None:
     """우선순위대로 로컬 소스 이미지 경로를 찾는다 (없으면 None)."""
     pid = str(source_ref)
@@ -152,7 +164,8 @@ def _of_photo_choice(raw: dict) -> tuple[str | None, str | None, str | None, dic
         return _existing_image(of.get("front_path")), None, None, {}, None
     if kind == "existing" and choice.get("source") and choice.get("source_ref"):
         src_source, src_ref = choice["source"], str(choice["source_ref"])
-        return (_own_upload(src_source, src_ref), src_source, src_ref,
+        own = _pinned_upload(choice.get("image_path")) or _own_upload(src_source, src_ref)
+        return (own, src_source, src_ref,
                 choice.get("raw") or {}, choice.get("image_path"))
     return None, None, None, {}, None
 
@@ -273,7 +286,8 @@ def main():
                 manual, img_source, img_ref, img_raw, img_image_path = _of_photo_choice(raw)
             else:
                 # 수동 등록 이미지(_uploads)가 있으면 최우선 — CDN/detail 로 덮지 않는다.
-                manual = _manual_upload(source, source_ref, barcode)
+                # image_path 가 가리키는 _uploads/ 불변 해시 파일이 그보다 먼저, 그다음 고정 이름 탐색.
+                manual = _pinned_upload(image_path) or _manual_upload(source, source_ref, barcode)
                 img_source, img_ref, img_raw, img_image_path = source, source_ref, raw, image_path
             src = manual or (img_source and _find_source_image(img_source, img_ref, img_raw, img_image_path))
             if not src:

@@ -252,6 +252,17 @@ class PrepareImagesOfflineSourceTest(_PrepareImagesBase):
         self.assertEqual(manifest[0]["source_image"], own)
         self.assertEqual(updates, [("_uploads/cp__123.png", "of", OF_BC)])
 
+    def test_existing_uses_copied_rows_pinned_hash_upload(self):
+        # 데스크가 해시 이름으로 올린 사진은 복사해 둔 image_path 가 가리킨다 — 고정 이름보다 먼저.
+        self._write("_uploads/cp__123.png")
+        rel = "_uploads/cp__123__0123456789abcdef.jpg"
+        hashed = self._write(rel)
+        choice = self._existing("cp", "123", {"product": {"image": CP_CDN}}, rel)
+        manifest, updates, _ = self._run([self._of_row(choice)])
+        self.assertEqual(self.fetched, [])
+        self.assertEqual(manifest[0]["source_image"], hashed)
+        self.assertEqual(updates, [(rel, "of", OF_BC)])
+
     def test_existing_ignores_same_barcode_upload_and_downloads_copied_cdn(self):
         self._write(f"_uploads/kn__{OF_BC}.png")
         self._write(OF_FRONT)
@@ -471,6 +482,41 @@ class PrepareImagesIdsDbTest(unittest.TestCase):
         with open(manifest_path, encoding="utf-8") as fh:
             self.assertEqual([e["barcode"] for e in json.load(fh)], [self.barcodes[0]])
 
+
+class PrepareImagesPinnedUploadTest(_PrepareImagesBase):
+    def _write(self, rel):
+        p = os.path.join(self.output, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as fh:
+            fh.write(_png_bytes())
+        return p
+
+    def test_hashed_file_wins_over_legacy_fixed_name(self):
+        self._write(f"_uploads/kn__{KN_REF}.png")
+        hashed = self._write(f"_uploads/kn__{KN_REF}__0123456789abcdef.jpg")
+        manifest, updates, _ = self._run(
+            [("kn", KN_REF, KN_REF, {}, None, f"_uploads/kn__{KN_REF}__0123456789abcdef.jpg")])
+        self.assertEqual(manifest[0]["source_image"], hashed)
+        self.assertEqual(updates, [(f"_uploads/kn__{KN_REF}__0123456789abcdef.jpg", "kn", KN_REF)])
+
+    def test_missing_pinned_file_falls_back_to_legacy_search(self):
+        legacy = self._write(f"_uploads/kn__{KN_REF}.png")
+        manifest, updates, _ = self._run(
+            [("kn", KN_REF, KN_REF, {}, None, f"_uploads/kn__{KN_REF}__deadbeefdeadbeef.jpg")])
+        self.assertEqual(manifest[0]["source_image"], legacy)
+        self.assertEqual(updates, [(f"_uploads/kn__{KN_REF}.png", "kn", KN_REF)])
+
+    def test_image_path_outside_uploads_keeps_old_behavior(self):
+        self._write("elsewhere/pic.png")
+        raw = {"kn": {"image_url": KN_URL}}
+        manifest, _, _ = self._run([("kn", KN_REF, KN_REF, raw, None, "elsewhere/pic.png")])
+        self.assertEqual(manifest[0]["source_image"], KN_URL)
+
+    def test_traversal_image_path_is_ignored(self):
+        self._write("elsewhere/pic.png")
+        raw = {"kn": {"image_url": KN_URL}}
+        manifest, _, _ = self._run([("kn", KN_REF, KN_REF, raw, None, "_uploads/../elsewhere/pic.png")])
+        self.assertEqual(manifest[0]["source_image"], KN_URL)
 
 if __name__ == "__main__":
     unittest.main()
