@@ -23,7 +23,7 @@ from common import connect, id_list_arg
 HAPPYCART_APP_DIR = os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "happycart")
 )
-REVIEW_GATED_SOURCES = {"lz"}
+REVIEW_GATED_SOURCES = {"lz", "of"}
 
 
 def resolve_app_dir(cli_value: str | None) -> str:

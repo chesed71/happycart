@@ -4,6 +4,7 @@
   1. 소스 이미지를 우선순위대로 찾는다
      쿠팡 detail(패키지 정면) > Koreannet images_page* > kakamuka detail > (쿠팡 CDN 썸네일은 보류)
      Koreannet 신규 행(kn)은 raw.kn.image_url(photoView 앞면 사진)을 내려받는다(수동 업로드가 먼저)
+     오프라인 수집 행(of)은 확정 때 기록한 raw.of.photo_choice 만 따른다(같은 바코드 업로드 찾기 없음)
   2. JPEG 로 변환 (PNG 알파는 흰 배경 합성), 512KB 이하로 압축 (Storage 버킷 제한)
   3. pipeline/work/images/products/<barcode>.jpg 로 정리
   4. collected_products.image_path 와 로컬 product_barcodes.image_source_url 갱신
@@ -69,14 +70,23 @@ def _http_url(value: str | None) -> str | None:
     return None
 
 
-def _manual_upload(source: str, source_ref: str, barcode: str | None) -> str | None:
-    """검수자가 데이터데스크에서 등록한 수동 이미지(_uploads/)를 찾는다 — 최우선 소스.
-    이 행의 업로드(<source>__<source_ref>) 우선, 없으면 같은 바코드의 업로드(소스 무관)."""
+def _own_upload(source: str, source_ref: str) -> str | None:
+    """이 행(<source>__<source_ref>)의 수동 업로드(_uploads/)만 찾는다."""
     upl = os.path.join(COUPANG_OUTPUT, "_uploads")
     for ext in _IMG_EXTS:
         p = os.path.join(upl, f"{source}__{source_ref}{ext}")
         if os.path.exists(p):
             return p
+    return None
+
+
+def _manual_upload(source: str, source_ref: str, barcode: str | None) -> str | None:
+    """검수자가 데이터데스크에서 등록한 수동 이미지(_uploads/)를 찾는다 — 최우선 소스.
+    이 행의 업로드(<source>__<source_ref>) 우선, 없으면 같은 바코드의 업로드(소스 무관)."""
+    own = _own_upload(source, source_ref)
+    if own:
+        return own
+    upl = os.path.join(COUPANG_OUTPUT, "_uploads")
     if barcode:
         for p in sorted(glob.glob(os.path.join(upl, f"*__{barcode}.*"))):
             if p.lower().endswith(_IMG_EXTS):
@@ -138,6 +148,26 @@ def _find_source_image(source: str, source_ref: str, raw: dict, image_path: str 
         # Koreannet 신규 행: photoView 앞면 사진(250px)을 내려받는다. 수동 업로드는 호출부에서 먼저 본다.
         return _http_url((raw.get("kn") or {}).get("image_url"))
     return None
+
+
+def _of_photo_choice(raw: dict) -> tuple[str | None, str | None, str | None, dict, str | None]:
+    """출처 of 행의 사진 선택(raw.of.photo_choice, 확정 때 기록)을 푼다.
+    반환: (사람 사진 경로, 이미지 출처, 출처 번호, 출처 raw, 출처 image_path).
+      - kind front: raw.of.front_path 의 앞면 사진(없으면 None)
+      - kind existing: 복사해 둔 출처·출처 번호의 수동 업로드(같은 바코드 찾기 없음),
+        없으면 호출부가 복사해 둔 raw·image_path 로 _find_source_image 를 부른다
+      - 선택이 없으면 전부 None — 다른 바코드·다른 행의 사진으로 바꿔 쓰지 않는다."""
+    of = raw.get("of") or {}
+    choice = of.get("photo_choice") or {}
+    kind = choice.get("kind")
+    if kind == "front":
+        return _existing_image(of.get("front_path")), None, None, {}, None
+    if kind == "existing" and choice.get("source") and choice.get("source_ref"):
+        src_source, src_ref = choice["source"], str(choice["source_ref"])
+        own = _pinned_upload(choice.get("image_path")) or _own_upload(src_source, src_ref)
+        return (own, src_source, src_ref,
+                choice.get("raw") or {}, choice.get("image_path"))
+    return None, None, None, {}, None
 
 
 def _fetch_url(url: str) -> bytes:
@@ -251,24 +281,29 @@ def main():
 
         for source, source_ref, barcode, raw, source_url, image_path, _id in rows:
             raw = raw or {}
-            # 수동 등록 이미지(_uploads)가 있으면 최우선 — CDN/detail 로 덮지 않는다.
-            # image_path 가 가리키는 _uploads/ 불변 해시 파일이 그보다 먼저, 그다음 고정 이름 탐색.
-            manual = _pinned_upload(image_path) or _manual_upload(source, source_ref, barcode)
-            src = manual or _find_source_image(source, source_ref, raw, image_path)
+            if source == "of":
+                # 오프라인 수집은 사람이 확정 때 고른 사진(photo_choice)만 따른다.
+                manual, img_source, img_ref, img_raw, img_image_path = _of_photo_choice(raw)
+            else:
+                # 수동 등록 이미지(_uploads)가 있으면 최우선 — CDN/detail 로 덮지 않는다.
+                # image_path 가 가리키는 _uploads/ 불변 해시 파일이 그보다 먼저, 그다음 고정 이름 탐색.
+                manual = _pinned_upload(image_path) or _manual_upload(source, source_ref, barcode)
+                img_source, img_ref, img_raw, img_image_path = source, source_ref, raw, image_path
+            src = manual or (img_source and _find_source_image(img_source, img_ref, img_raw, img_image_path))
             if not src:
                 stats["no_source_image"] += 1
                 failed_barcodes.add(barcode)
                 continue
             # 출처 기록용 CDN URL (벤더 썸네일). 로컬 변환 파일이 detail/Koreannet 이라도
             # 가용한 원본 URL 로 provenance 를 남긴다.
-            product = raw.get("product") or {}
-            zetta = raw.get("lz") or {}
+            product = img_raw.get("product") or {}
+            zetta = img_raw.get("lz") or {}
             cdn_url = (
                 _http_url(product.get("image_url"))
                 or _http_url(product.get("source_image_url"))
                 or _http_url(product.get("image"))
                 or _http_url(zetta.get("productImageUrl"))
-                or _http_url((raw.get("kn") or {}).get("image_url"))
+                or _http_url((img_raw.get("kn") or {}).get("image_url"))
                 or source_url
             )
 
@@ -298,11 +333,11 @@ def main():
             stored_image_path = out_path
             if manual:
                 stored_image_path = os.path.relpath(manual, COUPANG_OUTPUT)
-            elif source == "lz":
+            elif img_source == "lz":
                 stored_image_path = (
                     product.get("image_path")
                     or zetta.get("productImagePath")
-                    or image_path
+                    or img_image_path
                 )
             cur.execute("update collected_products set image_path = %s where source = %s and source_ref = %s",
                         (stored_image_path, source, source_ref))

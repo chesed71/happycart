@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import tempfile
+from collections import Counter
 
 import psycopg
 
@@ -224,8 +225,83 @@ def test_diff_results_detects_array_change():
     check("diff: 무변화 제외", corpus_diff.diff_results(same, dict(same)) == [])
 
 
+class _GateCursor:
+    """판정 대상 조회 SQL·인자를 기록하는 가짜 커서 (DB 불필요)."""
+
+    def __init__(self):
+        self.executed = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, query, params=None):
+        self.executed.append((" ".join(query.split()), params))
+
+    def fetchall(self):
+        return []
+
+
+class _GateConn:
+    def __init__(self):
+        self.cur = _GateCursor()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def cursor(self):
+        return self.cur
+
+    def commit(self):
+        pass
+
+
+GATE_SQL = "(source <> all(%s) or review_decision = 'verified')"
+
+
+def _gated_params(executed):
+    """사람 확정 게이트가 붙은 조회의 게이트 출처 목록을 돌려준다."""
+    for query, params in executed:
+        if GATE_SQL in query:
+            return next(p for p in params if isinstance(p, list))
+    return None
+
+
+def test_review_gate_includes_offline_source():
+    """출처 of(오프라인 수집)는 lz 처럼 사람이 확정(review_decision='verified')한 행만
+    판정·토큰화·말뭉치 비교 대상이다 — 세 조회 모두 게이트 출처 목록에 of 가 있어야 한다."""
+    from unittest import mock
+
+    import corpus_diff
+    import judge
+    import tokenize_ingredients
+
+    conn = _GateConn()
+    corpus_diff.fetch_corpus(conn)
+    gated = _gated_params(conn.cur.executed)
+    check("게이트: corpus_diff 조회에 of·lz", gated is not None and {"of", "lz"} <= set(gated), str(gated))
+
+    conn = _GateConn()
+    judge.judge_collected(conn, "v1", Counter(), "/x")
+    gated = _gated_params(conn.cur.executed)
+    check("게이트: judge 조회에 of·lz", gated is not None and {"of", "lz"} <= set(gated), str(gated))
+
+    conn = _GateConn()
+    with mock.patch.object(tokenize_ingredients, "connect", lambda d=None: conn), \
+            mock.patch("builtins.print"):
+        tokenize_ingredients.run_tokenize(None)
+    gated = _gated_params(conn.cur.executed)
+    check("게이트: tokenize 조회에 of·lz", gated is not None and {"of", "lz"} <= set(gated), str(gated))
+
+
 def main():
     tests = [
+        test_review_gate_includes_offline_source,
         test_resolve_app_dir_precedence,
         test_write_snapshot_shape,
         test_fetch_corpus_shape,
